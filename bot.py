@@ -93,7 +93,10 @@ async def run_bot(transport: BaseTransport, metrics: CallMetrics, call_dir: Path
 
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=LLMUserAggregatorParams(vad_analyzer=vad),
+        user_params=LLMUserAggregatorParams(
+            vad_analyzer=vad,
+            user_turn_stop_timeout=0.8,
+        ),
     )
 
     # --- Instrumentation processors (non-blocking) ---
