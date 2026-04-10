@@ -9,3 +9,8 @@ dependencies = [
     "pipecat-ai[cartesia,deepgram,openai,runner,silero,websocket]>=0.0.105",
     "python-dotenv>=1.2.2",
 ]
+
+[dependency-groups]
+dev = [
+    "modal>=1.4.1",
+]
