@@ -1,0 +1,11 @@
+[project]
+name = "voice-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "pipecat-ai-small-webrtc-prebuilt>=2.4.0",
+    "pipecat-ai[cartesia,deepgram,openai,runner,silero,websocket]>=0.0.105",
+    "python-dotenv>=1.2.2",
+]
