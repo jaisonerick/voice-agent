@@ -8,18 +8,20 @@ Based on instrumentation data from calls on 2026-04-10.
 
 **Status:** Fixed on 2026-04-10. Removed `min_volume` from VADParams entirely.
 
-### 2. `user_turn_stop_timeout=5.0` adds 5s dead air (FIXED)
+### 2. Turn detection: 5s dead air → micro-turn chattering → fixed (FIXED)
 
-Initially suspected Smart Turn, but the actual cause was `LLMUserAggregatorParams.user_turn_stop_timeout`
-defaulting to 5.0 seconds. With no `user_turn_strategies` configured, this timeout is the only
-mechanism that triggers `user_stopped_speaking` — meaning the bot waited 5 full seconds of silence
-after the user finished speaking before responding.
+Three iterations to get right:
 
-Confirmed in call 2 logs: vad_speech_stop → user_stopped_speaking gaps of 5.0s and 6.3s.
-Single-segment utterances (Turn 2) were fast because the aggregator could resolve them before
-the timeout fired.
+1. **Call 2:** No `user_turn_strategies` configured. `user_turn_stop_timeout=5.0` (default) was the
+   only turn-end mechanism → 5-6s dead air after every utterance.
+2. **Call 3:** Reduced timeout to 0.8s. Too aggressive — STT interims arrive every ~1.1s, so the
+   timeout fired between interims, chopping continuous speech into micro-turns that thrashed the
+   LLM with start/interrupt/start/interrupt cycles. Bot never responded.
+3. **Call 4:** Configured `SpeechTimeoutUserTurnStopStrategy(user_speech_timeout=1.0)` which uses
+   VAD silence + finalized transcript as the primary turn-end signal, with a 3.0s fallback timeout.
+   Result: consistent 1.0-1.1s from VAD stop to user_stopped, ~2.0s end-to-end response time.
 
-**Status:** Fixed on 2026-04-10. Set `user_turn_stop_timeout=0.8` in LLMUserAggregatorParams.
+**Status:** Fixed on 2026-04-10. Using SpeechTimeoutUserTurnStopStrategy.
 
 ## High
 
