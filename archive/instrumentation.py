@@ -318,9 +318,13 @@ class FrameLogger(FrameProcessor):
 class AudioCapture(FrameProcessor):
     """Captures audio frames to WAV files for post-call analysis.
 
-    Audio is buffered in memory and written to disk asynchronously
-    when the call ends (EndFrame/CancelFrame).
+    Audio is buffered in memory and written to disk when the call ends.
+    The write is awaited so the file reflects end-of-call state even if
+    the pipeline shuts down immediately after (e.g. via CancelFrame).
     """
+
+    # Log progress every ~10s of audio (50 frames/s at 20ms each).
+    _PROGRESS_INTERVAL_FRAMES = 500
 
     def __init__(self, label: str, call_dir: Path, **kwargs):
         super().__init__(name=f"AudioCapture-{label}", **kwargs)
@@ -330,27 +334,58 @@ class AudioCapture(FrameProcessor):
         self._sample_rate: int = 0
         self._num_channels: int = 0
         self._frame_count: int = 0
+        self._first_frame_at: float | None = None
+        self._last_frame_at: float | None = None
+        self._written = False
 
     async def process_frame(self, frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
         if isinstance(frame, (InputAudioRawFrame, OutputAudioRawFrame)):
+            now = time.monotonic()
             self._frames.append(frame.audio)
             self._frame_count += 1
+            self._last_frame_at = now
+
             if self._sample_rate == 0:
                 self._sample_rate = frame.sample_rate
                 self._num_channels = frame.num_channels
+                self._first_frame_at = now
                 logger.info(
                     f"[AudioCapture-{self._label}] First frame: "
-                    f"rate={frame.sample_rate} ch={frame.num_channels}"
+                    f"rate={frame.sample_rate} ch={frame.num_channels} "
+                    f"size={len(frame.audio)} type={type(frame).__name__}"
+                )
+            elif self._frame_count % self._PROGRESS_INTERVAL_FRAMES == 0:
+                elapsed = now - (self._first_frame_at or now)
+                bytes_total = sum(len(f) for f in self._frames)
+                audio_secs = bytes_total / max(self._sample_rate * self._num_channels * 2, 1)
+                logger.info(
+                    f"[AudioCapture-{self._label}] Progress: "
+                    f"{self._frame_count} frames, {audio_secs:.1f}s audio, "
+                    f"{elapsed:.1f}s wall"
                 )
 
         elif isinstance(frame, (EndFrame, CancelFrame)):
-            # Write audio in background so we don't block the pipeline teardown
-            if self._frames:
-                asyncio.get_event_loop().run_in_executor(None, self._write_wav)
+            logger.info(
+                f"[AudioCapture-{self._label}] {type(frame).__name__} received "
+                f"with {self._frame_count} frames buffered"
+            )
+            await self._flush()
 
         await self.push_frame(frame, direction)
+
+    async def _flush(self):
+        """Write buffered audio to disk. Safe to call multiple times."""
+        if self._written or not self._frames:
+            return
+        self._written = True
+        # Run the blocking wave write in a thread but AWAIT it so the
+        # pipeline doesn't tear down before the file is closed.
+        try:
+            await asyncio.to_thread(self._write_wav)
+        except Exception:
+            logger.exception(f"[AudioCapture-{self._label}] Flush failed")
 
     def _write_wav(self):
         """Write buffered audio to WAV file (runs in thread pool)."""
@@ -363,11 +398,12 @@ class AudioCapture(FrameProcessor):
                 wf.setsampwidth(2)  # 16-bit PCM
                 wf.setframerate(self._sample_rate)
                 wf.writeframes(audio_data)
-            duration = len(audio_data) / (self._sample_rate * self._num_channels * 2)
+            duration = len(audio_data) / max(self._sample_rate * self._num_channels * 2, 1)
+            wall = (self._last_frame_at or 0) - (self._first_frame_at or 0)
             logger.info(
                 f"[AudioCapture-{self._label}] Saved {path} "
-                f"({self._frame_count} frames, {duration:.1f}s, "
-                f"{len(audio_data)} bytes)"
+                f"({self._frame_count} frames, {duration:.1f}s audio, "
+                f"{wall:.1f}s wall, {len(audio_data)} bytes)"
             )
         except Exception:
             logger.exception(f"[AudioCapture-{self._label}] Failed to write {path}")
