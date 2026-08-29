@@ -7,7 +7,7 @@ app = modal.App("voice-agent")
 image = (
     modal.Image.debian_slim(python_version="3.13")
     .pip_install(
-        "pipecat-ai[cartesia,deepgram,openai,runner,silero,webrtc,websocket]==0.0.108",
+        "pipecat-ai[cartesia,deepgram,elevenlabs,openai,runner,silero,webrtc,websocket]==0.0.108",
         "python-dotenv>=1.2.0",
     )
     .add_local_file("bot.py", "/app/bot.py")

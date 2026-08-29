@@ -2021,6 +2021,9 @@ deepgram = [
     { name = "deepgram-sdk" },
     { name = "websockets" },
 ]
+elevenlabs = [
+    { name = "websockets" },
+]
 openai = [
     { name = "websockets" },
 ]
@@ -2052,7 +2055,7 @@ name = "pipecat-quickstart"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "pipecat-ai", extra = ["cartesia", "daily", "deepgram", "openai", "runner", "webrtc"] },
+    { name = "pipecat-ai", extra = ["cartesia", "daily", "deepgram", "elevenlabs", "openai", "runner", "webrtc"] },
     { name = "pipecatcloud" },
 ]
 
@@ -2064,7 +2067,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pipecat-ai", extras = ["cartesia", "daily", "deepgram", "openai", "runner", "silero", "webrtc"] },
+    { name = "pipecat-ai", extras = ["cartesia", "daily", "deepgram", "elevenlabs", "openai", "runner", "silero", "webrtc"] },
     { name = "pipecatcloud" },
 ]
 

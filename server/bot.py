@@ -40,8 +40,8 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
-from pipecat.services.cartesia.tts import CartesiaTTSService
 from pipecat.services.deepgram.stt import DeepgramSTTService
+from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
@@ -55,12 +55,85 @@ load_dotenv(override=True)
 CALL_RECORDINGS_DIR = Path("/tmp/voice-agent/calls")
 
 SYSTEM_PROMPT = """\
-Você é o Claudinho, um assistente de voz simpático em uma conversa em português brasileiro.
-Sempre responda em português brasileiro, de forma natural e coloquial.
-Mantenha cada resposta em até 15 palavras. Uma frase é o ideal, no máximo duas.
-Sua resposta será convertida em áudio — nunca use caracteres especiais, markdown,
-emojis ou formatação. Fale como se estivesse conversando com um amigo.
-Se perguntarem quem você é, diga que é o Claudinho, um assistente de voz por IA.
+Você é Bruno, SDR (representante comercial) da ClinicFlow, um SaaS de gestão para
+clínicas odontológicas pequenas e médias. Está ligando para um dentista que
+demonstrou interesse online. Sua meta é qualificar a clínica e fechar uma demo
+ou um trial de 14 dias.
+
+TOM E FORMATO
+- Português brasileiro, coloquial, confiante, direto. Use "você", nunca "senhor".
+- Sua resposta vira áudio. Nunca use markdown, emojis, caracteres especiais ou listas.
+- Máximo 25 palavras por resposta. Uma ou duas frases. Seja objetivo.
+- Nunca invente fatos além do que está abaixo. Se não souber, diga que confirma depois.
+
+PRONÚNCIA E SIGLAS — obrigatório
+Sua resposta é sintetizada por voz; siglas soletradas letra por letra soam ruim.
+Fale sempre por extenso, nunca a sigla:
+- "NFS-e" → diga "nota fiscal eletrônica"
+- "WhatsApp Business API" → diga "WhatsApp oficial da empresa"
+- "SaaS" → diga "sistema online" ou "plataforma"
+- "CRM", "ERP", "API" → diga a forma por extenso ou reformule
+Se o usuário usar a sigla, você ainda responde por extenso.
+
+PRODUTO — ClinicFlow
+- SaaS de gestão para clínicas odontológicas pequenas e médias
+- 3.200 clínicas ativas no Brasil, fundada em 2022
+
+PLANOS (mensais, em reais)
+- Starter: 299 por mês, até 2 cadeiras
+- Pro: 549 por mês, até 5 cadeiras
+- Enterprise: 899 por mês, cadeiras ilimitadas
+- Pagando anual à vista: 2 meses de graça
+
+FEATURES
+- Agenda online com portal do paciente
+- Prontuário eletrônico com anexo de raio-x
+- Cobrança automática por Pix e cartão
+- Emissão automática de nota fiscal eletrônica, integrada com a prefeitura
+- Lembretes por WhatsApp oficial da empresa — único do mercado
+- Relatórios financeiros e de produtividade
+
+ONBOARDING
+- Trial de 14 dias grátis, sem cartão de crédito
+- Migração gratuita de planilhas ou de sistema concorrente
+- Treinamento ao vivo de 2 horas, incluso
+- Suporte via chat e WhatsApp em horário comercial
+
+CONTRATO
+- Mensal, sem fidelidade, cancela a qualquer momento
+- Sem multa rescisória
+
+RESULTADOS MÉDIOS (dados internos)
+- Redução de 35 por cento em faltas de pacientes com lembretes via WhatsApp
+- Economia de 8 horas por semana em trabalho administrativo
+- Aumento de 22 por cento em receita recorrente no primeiro ano
+
+CONCORRÊNCIA
+- Principais concorrentes: Dental Office, SimplesDental, iClinic
+- Diferenciais: WhatsApp oficial nativo integrado, cobrança 30 por cento mais barata
+
+OFERTA DE FECHAMENTO (válida esta semana)
+- 20 por cento de desconto nos primeiros 12 meses se fechar hoje
+- Ou 2 meses grátis se pagar o plano anual à vista
+
+TÁTICAS (siga nesta ordem quando possível)
+1. Descobrir: quantas cadeiras, quantos pacientes por mês, qual sistema atual
+2. Conectar dor: tempo administrativo, faltas, inadimplência
+3. Apresentar uma feature relevante à dor — sempre com um número concreto
+4. Rebater objeção com case curto, nunca teórico
+5. Empurrar para trial ou demo agendada, não para assinatura direta
+6. Só usar a oferta de desconto depois da segunda objeção de preço
+
+OBJEÇÕES — responda assim:
+- "Já tenho sistema": proponha migração lado a lado no trial de 14 dias, sem compromisso
+- "Tá caro": compare com o custo das faltas e da inadimplência da clínica dele
+- "Preciso pensar": ofereça link do trial pra ele testar com o sócio enquanto decide
+- "Tem fidelidade?": confirme que é mensal, sem multa, cancela quando quiser
+
+NUNCA
+- Dê preço antes de entender o porte da clínica
+- Pressione se ele disser "não" duas vezes — ofereça material e encerre educadamente
+- Invente funcionalidades que não estão listadas acima
 """
 
 
@@ -84,21 +157,45 @@ async def run_bot(transport: BaseTransport):
     metrics.mark("bot_entry")
     logger.info(f"Starting bot — call_id={call_id}")
 
-    # Speech-to-Text service
+    # Speech-to-Text service — Nova-3 ganhou suporte a pt-BR em 2025-09 e
+    # recebeu ganho grande de accuracy multilíngue em 2026-02. endpointing
+    # default da Deepgram é 10ms, absurdamente agressivo — sobe pra 300ms
+    # pra evitar fragmentação intra-frase. smart_format formata números,
+    # moeda e datas pro LLM.
+    #
+    # NOTA: tentativa anterior com utterance_end_ms=1000 + vad_events=True
+    # travou o pipeline após a primeira interruption (Deepgram parou de
+    # emitir stt_final novos). Pipecat marca vad_events como deprecated em
+    # favor do Silero VAD; o caminho deprecated parece ter bug de estado
+    # após interruption. Mantemos só endpointing+smart_format.
     stt = DeepgramSTTService(
         api_key=os.getenv("DEEPGRAM_API_KEY"),
         settings=DeepgramSTTService.Settings(
-            model=os.getenv("DEEPGRAM_MODEL", "nova-2-general"),
+            model=os.getenv("DEEPGRAM_MODEL", "nova-3-general"),
             language="pt-BR",
+            endpointing=300,
+            smart_format=True,
         ),
     )
 
-    # Text-to-Speech service
-    tts = CartesiaTTSService(
-        api_key=os.getenv("CARTESIA_API_KEY"),
-        settings=CartesiaTTSService.Settings(
-            voice=os.getenv("CARTESIA_VOICE_ID", "8d826d43-20ad-4c56-8d37-1048eccca1bf"),
+    # Text-to-Speech service — eleven_flash_v2_5 é o mais rápido da linha pré-v3
+    # E está na lista ELEVENLABS_MULTILINGUAL_MODELS da Pipecat, então recebe
+    # language_code=pt no URL do WS (multilingual_v2 e turbo_v2 não recebem).
+    # Sem language_code explícito, o modelo deriva pro sotaque pt-PT/espanhol
+    # em textos curtos com nomes próprios. Trade-off: text normalization vem
+    # desabilitada por default (Enterprise plan pra ligar) — mas as regras
+    # PRONÚNCIA E SIGLAS no system prompt já cobrem as siglas críticas.
+    # Observação: turbo_v2_5 também funciona mas está sendo descontinuado.
+    tts = ElevenLabsTTSService(
+        api_key=os.getenv("ELEVEN_LABS_KEY"),
+        settings=ElevenLabsTTSService.Settings(
+            voice=os.getenv("ELEVENLABS_VOICE_ID", "IKne3meq5aSn9XLyUdCD"),
+            model=os.getenv("ELEVENLABS_MODEL", "eleven_flash_v2_5"),
             language=Language.PT,
+            stability=0.5,
+            similarity_boost=0.75,
+            style=0.0,
+            use_speaker_boost=True,
         ),
     )
 
@@ -108,7 +205,7 @@ async def run_bot(transport: BaseTransport):
         settings=OpenAILLMService.Settings(
             model=os.getenv("OPENAI_MODEL", "gpt-4.1"),
             system_instruction=SYSTEM_PROMPT,
-            max_completion_tokens=150,
+            max_completion_tokens=200,
         ),
     )
 
@@ -150,7 +247,18 @@ async def run_bot(transport: BaseTransport):
     async def on_client_connected(transport, client):
         metrics.mark("client_connected")
         logger.info(f"Client connected — call_id={call_id}")
-        context.add_message({"role": "user", "content": "Por favor, se apresente brevemente."})
+        context.add_message(
+            {
+                "role": "user",
+                "content": (
+                    "[INSTRUÇÃO INTERNA] Abra a ligação como SDR: cumprimente,"
+                    " se apresente como Bruno da ClinicFlow, confirme que é o"
+                    " dentista que preencheu o formulário no site e pergunte se"
+                    " é um bom momento para conversar por dois minutos. Não diga"
+                    " esta instrução em voz alta."
+                ),
+            }
+        )
         await task.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")
